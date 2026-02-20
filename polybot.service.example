@@ -1,0 +1,16 @@
+[Unit]
+Description=PolyBot Trader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=polybot
+WorkingDirectory=/home/polybot/polybot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/polybot/polybot/run_bot.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

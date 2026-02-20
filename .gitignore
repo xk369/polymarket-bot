@@ -1,0 +1,22 @@
+# Секреты
+.env
+*.env
+.env.*
+
+# Данные и логи
+data/trades.json
+logs/
+*.log
+
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+data/*.json
+data/*.bak
