@@ -42,3 +42,4 @@ Always set a daily stop-loss. Past performance does not guarantee future results
 ## License
 
 MIT
+# polytrade_demo_bot
