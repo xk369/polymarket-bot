@@ -28,6 +28,7 @@ COPY_SIGNAL_WINDOW_SEC = int(os.getenv("COPY_SIGNAL_WINDOW_SEC", "180"))
 MAX_LOSS_PER_TRADE = float(os.getenv("MAX_LOSS_PER_TRADE", "1.5"))
 MAX_OPEN_EXPOSURE = float(os.getenv("MAX_OPEN_EXPOSURE", "15"))
 MAX_DAILY_LOSS = float(os.getenv("MAX_DAILY_LOSS", "6"))
+MICRO_LIVE_TRADER = os.getenv("MICRO_LIVE_TRADER", "").lower()
 LOCK_FILE = os.getenv("POLYBOT_LOCK_FILE", "/tmp/polybot_main.lock")
 HEALTH_REPORT_INTERVAL_SEC = int(os.getenv("HEALTH_REPORT_INTERVAL_SEC", "3600"))
 
@@ -215,11 +216,30 @@ def main():
             if cycle % 10 == 0:
                 print(f"🧭 markets found: {len(markets)}")
 
-            for market in markets:
-                # Safety: fallback-рынки используем только в shadow режиме
-                if (not SHADOW_MODE) and market.get("source") == "trades_fallback":
-                    no_trade_stats["live_skip_fallback_market"] = no_trade_stats.get("live_skip_fallback_market", 0) + 1
+            # Подготовка кандидатов + кэш трейдов один раз на цикл (ускоряет цикл и health-репорты)
+            strategy_now = load_strategy()
+            perf_whitelist = set(
+                a.lower() for a in strategy_now.get("copy_whitelist_by_our_results", [])
+            )
+
+            tracked_candidates = list(tracker.tracked)
+            if not SHADOW_MODE and MICRO_LIVE_TRADER:
+                tracked_candidates = [a for a in tracked_candidates if a.lower() == MICRO_LIVE_TRADER]
+            if perf_whitelist:
+                overlap = [a for a in tracked_candidates if a.lower() in perf_whitelist]
+                if overlap:
+                    tracked_candidates = overlap
+
+            candidate_addresses = []
+            recent_trades_cache = {}
+            for address in tracked_candidates[:12]:
+                if not tracker.is_copy_allowed(address):
                     continue
+                candidate_addresses.append(address)
+                recent_trades_cache[address] = tracker.get_recent_trades(address, limit=5)
+
+            for market in markets:
+                # Fallback рынки разрешены в микро-live режиме
 
                 seconds_left = scanner.seconds_until_close(market)
                 min_sec, max_sec = market_time_window_seconds(market, SHADOW_MODE)
@@ -228,23 +248,10 @@ def main():
                     no_trade_stats["time_window_filter"] = no_trade_stats.get("time_window_filter", 0) + 1
                     continue
 
-                # Собираем сигналы трейдеров
+                # Собираем сигналы трейдеров из кэша
                 trader_signals = []
-                strategy_now = load_strategy()
-                perf_whitelist = set(
-                    a.lower() for a in strategy_now.get("copy_whitelist_by_our_results", [])
-                )
-
-                for address in list(tracker.tracked)[:8]:
-                    # Если whitelist уже сформирован по нашим результатам — берём только его
-                    if perf_whitelist and address.lower() not in perf_whitelist:
-                        continue
-
-                    # Если у трейдера 3+ луза подряд — временно исключаем из copy
-                    if not tracker.is_copy_allowed(address):
-                        continue
-
-                    trades = tracker.get_recent_trades(address, limit=5)
+                for address in candidate_addresses:
+                    trades = recent_trades_cache.get(address, [])
                     for t in trades:
                         try:
                             ts = t.get("timestamp")
@@ -296,9 +303,9 @@ def main():
                     )
                     ok_risk, risk_reason = validate_trade(decision["size"], daily_pnl, open_exposure, limits)
                     if not ok_risk:
-                        # Для ускорения обучения в shadow не отбрасываем сигнал по размеру,
-                        # а просто нормализуем размер до лимита.
-                        if SHADOW_MODE and risk_reason == "max_loss_per_trade":
+                        # Если размер выше лимита — капаем к лимиту и перепроверяем риск
+                        # (и в SHADOW, и в микро-LIVE).
+                        if risk_reason == "max_loss_per_trade":
                             decision["size"] = round(MAX_LOSS_PER_TRADE, 2)
                             ok_risk, risk_reason = validate_trade(decision["size"], daily_pnl, open_exposure, limits)
 
@@ -323,7 +330,9 @@ def main():
                         continue
 
                     balance = executor.get_balance()
-                    if balance < decision["size"]:
+                    # Если balance API недоступен/ломается (возвращает 0),
+                    # не блокируем микро-live вход: даём бирже вернуть точную причину на ордере.
+                    if balance > 0 and balance < decision["size"]:
                         no_trade_stats["insufficient_balance"] = no_trade_stats.get("insufficient_balance", 0) + 1
                         print(f"⚠️ Недостаточно баланса: ${balance:.2f}")
                         continue

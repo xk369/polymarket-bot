@@ -89,12 +89,34 @@ def update_outcome(market_id: str, won: bool, entry_price: float, size: float):
 
 def _fetch_market_outcome(market_id: str) -> dict | None:
     try:
+        market = None
+
+        # 1) Пробуем как /markets/{id}
         r = requests.get(f"{GAMMA_API}/markets/{market_id}", timeout=8)
-        if r.status_code != 200:
+        if r.status_code == 200:
+            m = r.json()
+            if isinstance(m, dict) and m.get("outcomePrices"):
+                market = m
+
+        # 2) Fallback: если market_id на самом деле conditionId (0x...), ищем по query
+        if market is None:
+            r2 = requests.get(f"{GAMMA_API}/markets", params={"conditionId": market_id}, timeout=8)
+            if r2.status_code == 200:
+                arr = r2.json()
+                if isinstance(arr, list) and arr:
+                    market = arr[0]
+
+        if market is None:
             return None
 
-        market = r.json()
         outcome_prices = market.get("outcomePrices") or []
+        if isinstance(outcome_prices, str):
+            try:
+                import json as _json
+                outcome_prices = _json.loads(outcome_prices)
+            except:
+                return None
+
         if len(outcome_prices) < 2:
             return None
 
